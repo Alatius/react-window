@@ -7,8 +7,11 @@ import type { Props, ScrollToAlign } from './createListComponent';
 type InstanceProps = any;
 
 const FixedSizeList = createListComponent({
-  getItemOffset: ({ itemSize }: Props<any>, index: number): number =>
-    index * ((itemSize: any): number),
+  getItemOffset: (
+    { itemSize }: Props<any>,
+    index: number,
+    scale: number
+  ): number => (index * ((itemSize: any): number)) / scale,
 
   getItemSize: ({ itemSize }: Props<any>, index: number): number =>
     ((itemSize: any): number),
@@ -16,7 +19,7 @@ const FixedSizeList = createListComponent({
   getEstimatedTotalSize: ({ itemCount, itemSize }: Props<any>) =>
     ((itemSize: any): number) * itemCount,
 
-  getOffsetForIndexAndAlignment: (
+  getUnscaledOffsetForIndexAndAlignment: (
     { direction, height, itemCount, itemSize, layout, width }: Props<any>,
     index: number,
     align: ScrollToAlign,
@@ -87,24 +90,29 @@ const FixedSizeList = createListComponent({
 
   getStartIndexForOffset: (
     { itemCount, itemSize }: Props<any>,
-    offset: number
+    offset: number,
+    scale: number
   ): number =>
     Math.max(
       0,
-      Math.min(itemCount - 1, Math.floor(offset / ((itemSize: any): number)))
+      Math.min(
+        itemCount - 1,
+        Math.floor((scale * offset) / ((itemSize: any): number))
+      )
     ),
 
   getStopIndexForStartIndex: (
     { direction, height, itemCount, itemSize, layout, width }: Props<any>,
     startIndex: number,
-    scrollOffset: number
+    scrollOffset: number,
+    scale: number
   ): number => {
     // TODO Deprecate direction "horizontal"
     const isHorizontal = direction === 'horizontal' || layout === 'horizontal';
-    const offset = startIndex * ((itemSize: any): number);
+    const offset = (startIndex * ((itemSize: any): number)) / scale;
     const size = (((isHorizontal ? width : height): any): number);
     const numVisibleItems = Math.ceil(
-      (size + scrollOffset - offset) / ((itemSize: any): number)
+      (size + scale * (scrollOffset - offset)) / ((itemSize: any): number)
     );
     return Math.max(
       0,

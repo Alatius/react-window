@@ -86,11 +86,13 @@ type State = {|
   scrollDirection: ScrollDirection,
   scrollOffset: number,
   scrollUpdateWasRequested: boolean,
+  scale: number,
 |};
 
 type GetItemOffset = (
   props: Props<any>,
   index: number,
+  scale: number,
   instanceProps: any
 ) => number;
 type GetItemSize = (
@@ -99,22 +101,25 @@ type GetItemSize = (
   instanceProps: any
 ) => number;
 type GetEstimatedTotalSize = (props: Props<any>, instanceProps: any) => number;
-type GetOffsetForIndexAndAlignment = (
+type GetUnscaledOffsetForIndexAndAlignment = (
   props: Props<any>,
   index: number,
   align: ScrollToAlign,
   scrollOffset: number,
-  instanceProps: any
+  instanceProps: any,
+  scrollbarSize: number
 ) => number;
 type GetStartIndexForOffset = (
   props: Props<any>,
   offset: number,
+  scale: number,
   instanceProps: any
 ) => number;
 type GetStopIndexForStartIndex = (
   props: Props<any>,
   startIndex: number,
   scrollOffset: number,
+  scale: number,
   instanceProps: any
 ) => number;
 type InitInstanceProps = (props: Props<any>, instance: any) => any;
@@ -139,7 +144,7 @@ export default function createListComponent({
   getItemOffset,
   getEstimatedTotalSize,
   getItemSize,
-  getOffsetForIndexAndAlignment,
+  getUnscaledOffsetForIndexAndAlignment,
   getStartIndexForOffset,
   getStopIndexForStartIndex,
   initInstanceProps,
@@ -149,7 +154,7 @@ export default function createListComponent({
   getItemOffset: GetItemOffset,
   getEstimatedTotalSize: GetEstimatedTotalSize,
   getItemSize: GetItemSize,
-  getOffsetForIndexAndAlignment: GetOffsetForIndexAndAlignment,
+  getUnscaledOffsetForIndexAndAlignment: GetUnscaledOffsetForIndexAndAlignment,
   getStartIndexForOffset: GetStartIndexForOffset,
   getStopIndexForStartIndex: GetStopIndexForStartIndex,
   initInstanceProps: InitInstanceProps,
@@ -159,7 +164,10 @@ export default function createListComponent({
   return class List<T> extends PureComponent<Props<T>, State> {
     _instanceProps: any = initInstanceProps(this.props, this);
     _outerRef: ?HTMLDivElement;
+    _innerRef: ?HTMLDivElement;
     _resetIsScrollingTimeoutId: TimeoutID | null = null;
+    _requestedScaledSize: number | null = null;
+    _foundMaxElementSize: number | null = null;
 
     static defaultProps = {
       direction: 'ltr',
@@ -178,6 +186,7 @@ export default function createListComponent({
           ? this.props.initialScrollOffset
           : 0,
       scrollUpdateWasRequested: false,
+      scale: 1,
     };
 
     // Always use explicit constructor for React components.
@@ -197,7 +206,7 @@ export default function createListComponent({
     }
 
     scrollTo(scrollOffset: number): void {
-      scrollOffset = Math.max(0, scrollOffset);
+      scrollOffset = Math.max(0, scrollOffset) / this.state.scale;
 
       this.setState(prevState => {
         if (prevState.scrollOffset === scrollOffset) {
@@ -238,7 +247,7 @@ export default function createListComponent({
       }
 
       this.scrollTo(
-        getOffsetForIndexAndAlignment(
+        getUnscaledOffsetForIndexAndAlignment(
           this.props,
           index,
           align,
@@ -262,6 +271,7 @@ export default function createListComponent({
         }
       }
 
+      this._calculateScale();
       this._callPropsCallbacks();
     }
 
@@ -298,6 +308,7 @@ export default function createListComponent({
         }
       }
 
+      this._calculateScale();
       this._callPropsCallbacks();
     }
 
@@ -313,7 +324,6 @@ export default function createListComponent({
         className,
         direction,
         height,
-        innerRef,
         innerElementType,
         innerTagName,
         itemCount,
@@ -326,7 +336,7 @@ export default function createListComponent({
         useIsScrolling,
         width,
       } = this.props;
-      const { isScrolling } = this.state;
+      const { isScrolling, scale } = this.state;
 
       // TODO Deprecate direction "horizontal"
       const isHorizontal =
@@ -359,6 +369,13 @@ export default function createListComponent({
         this.props,
         this._instanceProps
       );
+      const scaledHeight = Math.ceil(
+        (estimatedTotalSize - height) / scale + height
+      );
+      const scaledWidth = Math.ceil(
+        (estimatedTotalSize - width) / scale + width
+      );
+      this._requestedScaledSize = isHorizontal ? scaledWidth : scaledHeight;
 
       return createElement(
         outerElementType || outerTagName || 'div',
@@ -379,14 +396,46 @@ export default function createListComponent({
         },
         createElement(innerElementType || innerTagName || 'div', {
           children: items,
-          ref: innerRef,
+          ref: this._innerRefSetter,
           style: {
-            height: isHorizontal ? '100%' : estimatedTotalSize,
+            height: isHorizontal ? '100%' : scaledHeight,
             pointerEvents: isScrolling ? 'none' : undefined,
-            width: isHorizontal ? estimatedTotalSize : '100%',
+            width: isHorizontal ? scaledWidth : '100%',
           },
         })
       );
+    }
+
+    _calculateScale() {
+      if (this._innerRef !== null && this._requestedScaledSize !== null) {
+        const { scrollOffset, scale } = this.state;
+        const { height } = this.props;
+        const innerRef = ((this._innerRef: any): HTMLElement);
+        const actualScaledSize = innerRef.scrollHeight;
+        const requestedScaledSize = this._requestedScaledSize;
+        const currentTotalSize = getEstimatedTotalSize(
+          this.props,
+          this._instanceProps
+        );
+        if (actualScaledSize < requestedScaledSize) {
+          this._foundMaxElementSize = actualScaledSize;
+        }
+        if (this._foundMaxElementSize !== null) {
+          const newScale = Math.max(
+            1,
+            Math.ceil(
+              (currentTotalSize - height) / (this._foundMaxElementSize - height)
+            )
+          );
+          if (newScale !== scale) {
+            this.setState({
+              scale: newScale,
+              scrollOffset: (scrollOffset * scale) / newScale,
+              scrollUpdateWasRequested: true,
+            });
+          }
+        }
+      }
     }
 
     _callOnItemsRendered: (
@@ -468,6 +517,7 @@ export default function createListComponent({
     _getItemStyle: (index: number) => Object;
     _getItemStyle = (index: number): Object => {
       const { direction, itemSize, layout } = this.props;
+      const { scrollOffset, scale } = this.state;
 
       const itemStyleCache = this._getItemStyleCache(
         shouldResetStyleCacheOnItemSizeChange && itemSize,
@@ -476,10 +526,15 @@ export default function createListComponent({
       );
 
       let style;
-      if (itemStyleCache.hasOwnProperty(index)) {
+      if (scale === 1 && itemStyleCache.hasOwnProperty(index)) {
         style = itemStyleCache[index];
       } else {
-        const offset = getItemOffset(this.props, index, this._instanceProps);
+        const offset = getItemOffset(
+          this.props,
+          index,
+          scale,
+          this._instanceProps
+        );
         const size = getItemSize(this.props, index, this._instanceProps);
 
         // TODO Deprecate direction "horizontal"
@@ -488,14 +543,17 @@ export default function createListComponent({
 
         const isRtl = direction === 'rtl';
         const offsetHorizontal = isHorizontal ? offset : 0;
-        itemStyleCache[index] = style = {
+        style = {
           position: 'absolute',
           left: isRtl ? undefined : offsetHorizontal,
           right: isRtl ? offsetHorizontal : undefined,
-          top: !isHorizontal ? offset : 0,
+          top: !isHorizontal ? scrollOffset + (offset - scrollOffset) * scale : 0,
           height: !isHorizontal ? size : '100%',
           width: isHorizontal ? size : '100%',
         };
+        if (scale === 1) {
+          itemStyleCache[index] = style;
+        }
       }
 
       return style;
@@ -506,7 +564,7 @@ export default function createListComponent({
 
     _getRangeToRender(): [number, number, number, number] {
       const { itemCount, overscanCount } = this.props;
-      const { isScrolling, scrollDirection, scrollOffset } = this.state;
+      const { isScrolling, scrollDirection, scrollOffset, scale } = this.state;
 
       if (itemCount === 0) {
         return [0, 0, 0, 0];
@@ -515,12 +573,14 @@ export default function createListComponent({
       const startIndex = getStartIndexForOffset(
         this.props,
         scrollOffset,
+        scale,
         this._instanceProps
       );
       const stopIndex = getStopIndexForStartIndex(
         this.props,
         startIndex,
         scrollOffset,
+        scale,
         this._instanceProps
       );
 
@@ -613,20 +673,28 @@ export default function createListComponent({
       }, this._resetIsScrollingDebounced);
     };
 
+    _refSetter = (ref: any, propRef: any): void => {
+      if (typeof propRef === 'function') {
+        propRef(ref);
+      } else if (
+        propRef != null &&
+        typeof propRef === 'object' &&
+        propRef.hasOwnProperty('current')
+      ) {
+        propRef.current = ref;
+      }
+    };
+
     _outerRefSetter = (ref: any): void => {
       const { outerRef } = this.props;
-
       this._outerRef = ((ref: any): HTMLDivElement);
+      this._refSetter(ref, outerRef);
+    };
 
-      if (typeof outerRef === 'function') {
-        outerRef(ref);
-      } else if (
-        outerRef != null &&
-        typeof outerRef === 'object' &&
-        outerRef.hasOwnProperty('current')
-      ) {
-        outerRef.current = ref;
-      }
+    _innerRefSetter = (ref: any): void => {
+      const { innerRef } = this.props;
+      this._innerRef = ((ref: any): HTMLDivElement);
+      this._refSetter(ref, innerRef);
     };
 
     _resetIsScrollingDebounced = () => {
